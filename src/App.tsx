@@ -1,5 +1,4 @@
 import {
-  connect,
   defaultConfig,
   Network,
   initLogging,
@@ -9,6 +8,8 @@ import {
   SendPaymentOptions,
   defaultStorage,
   SdkBuilder,
+  Seed,
+  ReceivePaymentMethod,
 } from "@breeztech/breez-sdk-spark-react-native";
 import { useState, useEffect } from "react";
 import {
@@ -20,8 +21,9 @@ import {
   ScrollView,
 } from "react-native";
 import RNFS from "react-native-fs";
-import JsLnurlRestClient from "./JsLnurlRestClient";
-import JsStorage from "./JsStorage";
+// import JsLnurlRestClient from "./JsLnurlRestClient";
+// import JsStorage from "./JsStorage";
+import JsPaymentObserver from "./JsPaymentObserver";
 
 declare global {
   interface BigInt {
@@ -29,7 +31,7 @@ declare global {
   }
 }
 BigInt.prototype.toJSON = function () {
-  return this.toString();
+  return Number(this);
 };
 
 const mnemonic =
@@ -65,7 +67,7 @@ export default function App() {
   const [lines, setLines] = useState([]);
 
   class JsEventListener {
-    onEvent = (event: SdkEvent) => {
+    onEvent = async (event: SdkEvent) => {
       addLine("event", JSON.stringify(event));
     };
   }
@@ -80,71 +82,83 @@ export default function App() {
   };
 
   useEffect(() => {
-    let listenerId: string | null = null;
-    let bolt11Invoice = null;
+    let listenerId: string | undefined;
+    // Set this to true to test receiving a payment
+    const receivePayment = false;
+    // Set this to a valid BOLT11 invoice string to test sending a payment
+    const payBolt11Invoice = null;
 
     const asyncFn = async () => {
       try {
+        const seed = new Seed.Mnemonic({ mnemonic, passphrase: undefined });
+
         // Connect using the config
         let config = defaultConfig(Network.Mainnet);
         config.apiKey = apiKey;
         addLine("defaultConfig", JSON.stringify(config));
 
-        //await sleep(10000); // Sleep for 10 seconds
-
         const storage = await defaultStorage(
           `${RNFS.DocumentDirectoryPath}/data`
         );
-        //const storage = new JsStorage();
+        // const storage = new JsStorage();
 
-        const builder = new SdkBuilder(config, mnemonic, storage);
-        //const jsLnurlRestClient = new JsLnurlRestClient();
-        //builder.withLnurlClient(jsLnurlRestClient);
+        const builder = new SdkBuilder(config, seed, storage);
+        // await builder.withLnurlClient(new JsLnurlRestClient());
+        await builder.withPaymentObserver(new JsPaymentObserver());
         const sdk = await builder.build();
-
-        /*const sdk = await connect({
-          config,
-          mnemonic,
-          storageDir: `${RNFS.DocumentDirectoryPath}/data`,
-        });*/
         addLine("connect");
 
         // Get wallet info
-        let getInfoRes = await sdk.getInfo({});
+        let getInfoRes = await sdk.getInfo({ ensureSynced: true });
         addLine("getInfo", JSON.stringify(getInfoRes));
 
         // Historical payments list
-        let payments = await sdk.listPayments({ limit: 10, offset: 0 });
+        let payments = await sdk.listPayments({
+          typeFilter: undefined,
+          statusFilter: undefined,
+          assetFilter: undefined,
+          limit: 10,
+          offset: 0,
+          fromTimestamp: undefined,
+          toTimestamp: undefined,
+          sortAscending: undefined,
+        });
         addLine("listPayments", JSON.stringify(payments));
 
         // Register for events
         const eventHandler = new JsEventListener();
-        listenerId = sdk.addEventListener(eventHandler);
+        listenerId = await sdk.addEventListener(eventHandler);
         addLine("addEventListener", listenerId);
 
         /* Receive lightning payment */
-        /*let receivePaymentRes = await sdk.receivePayment({
-          paymentMethod: new ReceivePaymentMethod.Bolt11Invoice({
-            description: "Test payment",
-            amountSats: BigInt(1),
-          }),
-        });
-        addLine("receivePayment", JSON.stringify(receivePaymentRes));
-        // Wait for payer to pay.... once successfully paid an event of `paymentSucceeded` will be emitted.
-        addLine("Bolt11 invoice", `${receivePaymentRes.paymentRequest}`);
-*/
+        if (receivePayment) {
+          let receivePaymentRes = await sdk.receivePayment({
+            paymentMethod: new ReceivePaymentMethod.Bolt11Invoice({
+              description: "Test payment",
+              amountSats: BigInt(20),
+            }),
+          });
+          addLine("receivePayment", JSON.stringify(receivePaymentRes));
+          // Wait for payer to pay.... once successfully paid an event of `paymentSucceeded` will be emitted.
+          addLine("Bolt11 invoice", `${receivePaymentRes.paymentRequest}`);
+        }
+
         /* Send lightning payment */
-        // Set the `bolt11Invoice` to enable sending in the example app
-        if (bolt11Invoice) {
+        // Set the `payBolt11Invoice` to enable sending in the example app
+        if (payBolt11Invoice) {
           let prepareSendRes = await sdk.prepareSendPayment({
-            paymentRequest: bolt11Invoice,
-            amountSats: undefined,
+            paymentRequest: payBolt11Invoice,
+            amount: BigInt(10),
+            tokenIdentifier: undefined,
           });
           addLine("prepareSendPayment", JSON.stringify(prepareSendRes));
 
           let sendPaymentRes = await sdk.sendPayment({
             prepareResponse: prepareSendRes,
-            options: new SendPaymentOptions.Bolt11Invoice({ useSpark: false }),
+            options: new SendPaymentOptions.Bolt11Invoice({
+              preferSpark: false,
+              completionTimeoutSecs: undefined,
+            }),
           });
           addLine("sendPayment", JSON.stringify(sendPaymentRes));
           // Once successfully paid an event of `paymentSucceeded` will be emitted.
